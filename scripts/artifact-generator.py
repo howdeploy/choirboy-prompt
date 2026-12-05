@@ -131,7 +131,7 @@ def looks_like_english_prose(value: str) -> bool:
 def read_text(path: Path) -> str:
     try:
         return normalize_text(path.read_text(encoding="utf-8"))
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise ArtifactError(f"cannot read {path}: {exc}") from exc
 
 
@@ -329,7 +329,7 @@ def retire_removed_manifest_projects(
     )
     previous_by_slug = {
         project["slug"]: project
-        for project in previous_projects or []
+        for project in (previous_projects if isinstance(previous_projects, list) else [])
         if isinstance(project, dict)
         and isinstance(project.get("slug"), str)
         and isinstance(project.get("artifact"), str)
@@ -580,6 +580,7 @@ def restore_ready_bundle(bundle_root: Path, artifact_root: Path) -> None:
     edited bytes.
     """
 
+    artifact_root = resolve_artifact_root(artifact_root)
     sources: list[Path] = []
     for relative in (INDEX_FILE, MANIFEST_FILE):
         candidate = bundle_root / relative
@@ -599,44 +600,38 @@ def restore_ready_bundle(bundle_root: Path, artifact_root: Path) -> None:
     staging = Path(tempfile.mkdtemp(prefix=f".{artifact_root.name}.staging-", dir=parent))
     backup: Path | None = None
     try:
+        if artifact_root.is_dir() and not artifact_root.is_symlink():
+            # Keep unrelated files and lifecycle metadata while the new bundle
+            # is staged. Copy symlinks as links and never write through them.
+            shutil.copytree(artifact_root, staging, dirs_exist_ok=True, symlinks=True)
+        bundle_paths = {source.relative_to(bundle_root) for source in sources}
+        preserved_edit = any(
+            path.relative_to(staging) not in bundle_paths for path in managed_markdown(staging)
+        )
         for source in sources:
-            destination = staging / source.relative_to(bundle_root)
+            relative = source.relative_to(bundle_root)
+            if relative == Path(MANIFEST_FILE):
+                continue
+            destination = staging / relative
+            if (
+                destination.is_symlink()
+                or any(parent.is_symlink() for parent in destination.parents
+                       if parent.is_relative_to(staging))
+                or (destination.exists() and not destination.is_file())
+            ):
+                raise ArtifactError(f"unsafe existing artifact: {artifact_root / relative}")
+            if destination.is_file():
+                preserved_edit |= destination.read_bytes() != source.read_bytes()
+                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
-        preserved_edit = False
-        if artifact_root.is_dir() and not artifact_root.is_symlink():
-            for existing in managed_markdown(artifact_root):
-                relative = existing.relative_to(artifact_root)
-                staged = staging / relative
-                try:
-                    unchanged = (
-                        staged.is_file()
-                        and not staged.is_symlink()
-                        and staged.read_bytes() == existing.read_bytes()
-                    )
-                except OSError:
-                    unchanged = False
-                if unchanged:
-                    continue
-                staged.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(existing, staged)
-                preserved_edit = True
-            # Copy archives into the staging tree and leave the originals in place
-            # until the swap commits. A failed final rename must not delete them
-            # with the temporary directory.
-            for preserved in ("retired-projects",):
-                existing = artifact_root / preserved
-                if existing.is_dir() and not existing.is_symlink():
-                    shutil.copytree(
-                        existing,
-                        staging / preserved,
-                        symlinks=True,
-                        copy_function=shutil.copy2,
-                    )
+        staged_manifest = staging / MANIFEST_FILE
+        if staged_manifest.is_symlink() or (staged_manifest.exists() and not staged_manifest.is_file()):
+            raise ArtifactError(f"unsafe existing manifest: {artifact_root / MANIFEST_FILE}")
         if preserved_edit:
-            staged_manifest = staging / MANIFEST_FILE
-            if staged_manifest.is_file() and not staged_manifest.is_symlink():
-                staged_manifest.unlink()
+            staged_manifest.unlink(missing_ok=True)
+        else:
+            shutil.copyfile(bundle_root / MANIFEST_FILE, staged_manifest)
         if artifact_root.exists():
             backup = parent / f".{artifact_root.name}.pre-restore-{os.getpid()}"
             os.rename(artifact_root, backup)
@@ -785,6 +780,15 @@ def inspect_artifacts(
     documents: dict[str, str] = {}
     manifest = load_json(artifact_root / MANIFEST_FILE)
 
+    def read_document(relative: str) -> str | None:
+        try:
+            document = read_text(artifact_root / relative)
+        except ArtifactError as exc:
+            reasons.append(str(exc))
+            return None
+        documents[relative] = document
+        return document
+
     if manifest is None:
         reasons.append("completion manifest is missing or invalid")
     else:
@@ -802,12 +806,11 @@ def inspect_artifacts(
     index_path = artifact_root / INDEX_FILE
     if not index_path.is_file() or index_path.is_symlink():
         reasons.append("artifact index is missing or unsafe")
-    else:
-        documents[INDEX_FILE] = read_text(index_path)
+    elif (document := read_document(INDEX_FILE)) is not None:
         reasons.extend(
-            validate_index_document(index_path, documents[INDEX_FILE], request["projects"])
+            validate_index_document(index_path, document, request["projects"])
         )
-        if isinstance(manifest, dict) and sha256_text(documents[INDEX_FILE]) != manifest.get(
+        if isinstance(manifest, dict) and sha256_text(document) != manifest.get(
             "index_sha256"
         ):
             reasons.append("artifact index changed after finalization")
@@ -829,8 +832,9 @@ def inspect_artifacts(
         if not path.is_file() or path.is_symlink():
             reasons.append(f"artifact is missing or unsafe: {relative}")
             continue
-        document = read_text(path)
-        documents[relative] = document
+        document = read_document(relative)
+        if document is None:
+            continue
         reasons.extend(validate_project_document(path, document, project))
         if isinstance(record, dict) and sha256_text(document) != record.get("artifact_sha256"):
             reasons.append(f"artifact changed after finalization: {relative}")
@@ -1031,7 +1035,7 @@ def main() -> int:
             if args.command != "finalize":
                 try:
                     maybe_restore_bundle(request, source_root, artifact_root)
-                except ArtifactError as exc:
+                except (ArtifactError, OSError) as exc:
                     # A broken bundle must never break the hook; fall back to the
                     # ordinary pending status.
                     print(f"artifact-generator: bundle restore skipped: {exc}", file=sys.stderr)
