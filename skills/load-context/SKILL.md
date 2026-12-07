@@ -40,8 +40,14 @@ mandatory sources required by the loader; distinguish them from research that
 is only needed for a particular task. Report missing or unread material honestly.
 
 The parent must withhold task execution until this evidence is complete. After
-compaction or context loss, recheck completeness and reload missing material
-before resuming. This handshake does not authorize messaging other user chats
+compaction or context loss, any prior permission to continue is suspended.
+The child must pause substantive work, recheck completeness, and reload any
+missing or unverifiable material. It must report the same evidence of complete
+coverage to the parent, ask for explicit permission to resume, and wait without
+delivering any further task results. The parent must verify the new evidence
+before explicitly authorizing resumption. This applies even if the task had
+already started or the summary records the earlier approval.
+This handshake does not authorize messaging other user chats
 or changing files, memory, permissions, or task scope.
 
 <choirboy-delivery version="1.5.3" delivery="skill" context_sha256="f66ffc87e54bac6dedc775b3e1cc4a9dbb343ea65057fe8b6b70a73db4327744" />
