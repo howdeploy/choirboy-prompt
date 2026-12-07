@@ -1724,6 +1724,12 @@ archive = artifact_root / "retired-projects"
 archive.mkdir(parents=True)
 sentinel = archive / "kept.md"
 sentinel.write_text("archive sentinel\n", encoding="utf-8")
+drafts = artifact_root / "projects" / "drafts"
+drafts.mkdir(parents=True)
+draft = drafts / "notes.txt"
+draft.write_text("unmanaged draft\n", encoding="utf-8")
+root_note = artifact_root / "notes.txt"
+root_note.write_text("unmanaged root note\n", encoding="utf-8")
 
 real_rename = os.rename
 
@@ -1754,7 +1760,43 @@ assert (artifact_root / "retired-projects" / "kept.md").read_text(encoding="utf-
 assert not sentinel.exists() or sentinel == artifact_root / "retired-projects" / "kept.md"
 assert not list(base.glob(".project-artifacts.pre-restore-*"))
 assert not list(base.glob(".project-artifacts.staging-*"))
+assert draft.read_text(encoding="utf-8") == "unmanaged draft\n"
+assert root_note.read_text(encoding="utf-8") == "unmanaged root note\n"
 PY
-pass "failed restore keeps the retired-projects archive"
+pass "successful and failed restores preserve archives and unmanaged files"
+
+damaged_root="$TEST_ROOT/damaged-artifact"
+env -u CHOIRBOY_BUNDLE_DIR python3 scripts/artifact-generator.py prepare --root "$damaged_root" >/dev/null
+printf '\377' > "$damaged_root/INDEX.md"
+env -u CHOIRBOY_BUNDLE_DIR python3 scripts/artifact-generator.py status --root "$damaged_root" > "$TEST_ROOT/damaged-status"
+grep -qx pending "$TEST_ROOT/damaged-status"
+env -u CHOIRBOY_BUNDLE_DIR python3 scripts/artifact-generator.py stop --root "$damaged_root" > "$TEST_ROOT/damaged-stop"
+grep -qx '{}' "$TEST_ROOT/damaged-stop"
+test "$(wc -c < "$damaged_root/INDEX.md")" -eq 1
+pass "damaged UTF-8 stays pending, preserves the file and keeps Stop open"
+
+env -u CHOIRBOY_BUNDLE_DIR python3 scripts/artifact-generator.py prepare --root "$damaged_root" >/dev/null
+python3 - "$damaged_root" <<'PY'
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("artifacts", "scripts/artifact-generator.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+request = json.loads((root / module.REQUEST_FILE).read_text(encoding="utf-8"))
+bad_request = {**request, "projects": 123}
+(root / module.REQUEST_FILE).write_text(json.dumps(bad_request), encoding="utf-8")
+manifest = {"schema_version": module.SCHEMA_VERSION, "projects": {
+    item["slug"]: {"path": item["artifact"]} for item in request["projects"]
+}}
+(root / module.MANIFEST_FILE).write_text(json.dumps(manifest), encoding="utf-8")
+module.prepare(Path.cwd(), root)
+repaired = json.loads((root / module.REQUEST_FILE).read_text(encoding="utf-8"))
+assert repaired["projects"] == request["projects"]
+PY
+pass "prepare repairs a corrupt project list without deleting dossiers"
 
 printf 'All tests passed.\n'
