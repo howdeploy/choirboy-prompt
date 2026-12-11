@@ -77,10 +77,38 @@ command = shlex.split(sys.argv[1], posix=os.name != 'nt')
 result = subprocess.run(command, input=b'{}', capture_output=True, check=True)
 context = json.loads(result.stdout.decode('utf-8'))['injectSteps'][0]['systemMessage']['systemMessage']
 assert 'café — привет 你好' in context, 'PowerShell hook corrupted Unicode context'
+if len(sys.argv) > 2:
+    from pathlib import Path
+    assert context in Path(sys.argv[2]).read_text(encoding="utf-8")
+    assert '<choirboy-context>' not in context and 'Decision details' not in context
 '@
     [IO.File]::WriteAllText($wireProbe, $wireSource, [Text.UTF8Encoding]::new($false))
     $wireCommand = Get-HookCommand $script:HookScript '--format agy' -Encoded
     Invoke-Python @($wireProbe, $wireCommand) | Out-Null
+
+    # Compact delivery must match the installed OMP map, not the full skill.
+    Copy-Item (Join-Path $repositoryRoot 'scripts/artifact-generator.py') (Join-Path $fixtureRoot 'scripts')
+    [IO.File]::WriteAllText((Join-Path $fixtureRoot 'lore.md'), "### café — привет 你好`nDecision details")
+    $script:HomePath = Join-Path $temporaryRoot 'compact home'
+    Invoke-DoOmp
+    $script:CliArgs = @('--target', 'omp,agy', '--context-profile', 'compact')
+    Parse-InstallerArguments
+    Invoke-DoOmp
+    Invoke-DoAgy
+    $ompPath = Get-TargetPath 'omp'
+    $link = Join-Path $script:HomePath '.omp/agent/skills/load-context'
+    Assert-Condition (-not (Test-Path -LiteralPath $link)) 'Compact OMP retained the automatic loader'
+    Assert-Condition (Test-TargetInstalled 'omp') 'Compact OMP block not recognized'
+    Assert-Condition (Test-TargetInstalled 'agy') 'Compact AGY hook not recognized'
+    $entry = (Read-Text (Get-TargetPath 'agy') | ConvertFrom-Json -AsHashtable)[$script:Mark]
+    Invoke-Python @($wireProbe, $entry.SessionStart[0].command, $ompPath) | Out-Null
+    $script:ContextProfile = 'full'
+    Invoke-DoOmp
+    Assert-Condition (Test-SkillLinkCurrent $link) 'Full OMP failed to restore skill link'
+    $script:Uninstall = $true
+    Invoke-DoOmp
+    Invoke-DoAgy
+    $script:Uninstall = $false
 
     # Codex hook values must be numeric, and a null legacy value must be stale.
     $script:HomePath = Join-Path $temporaryRoot 'codex-home'

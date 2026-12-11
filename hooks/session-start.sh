@@ -15,6 +15,7 @@
 #   --format plain    Raw context text on stdout (runtimes that append hook
 #                     stdout to the session context, e.g. Kimi Code).
 #   --format agy      Antigravity SessionStart injectSteps/systemMessage JSON.
+#   --format agy-compact  Antigravity topic map without full context assembly.
 #   --format hermes   Hermes shell-hook protocol (pre_llm_call): reads the
 #                     JSON payload from stdin, delivers only on the first turn
 #                     of a session, answers {"context": ...} or {}.
@@ -31,6 +32,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$FORMAT" = agy-compact ]; then
+  exec python3 "$PLUGIN_ROOT/scripts/artifact-generator.py" compact-agy
+fi
 
 VERSION="$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' \
   "$PLUGIN_ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -n1)"

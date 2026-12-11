@@ -1,5 +1,5 @@
 # Native PowerShell equivalent of hooks/session-start.sh for Windows installs.
-# Supported formats: claude (SessionStart JSON), plain, agy, hermes, and codex-full.
+# Supported formats: claude (SessionStart JSON), plain, agy, agy-compact, hermes, and codex-full.
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'powershell-common.ps1')
@@ -13,12 +13,18 @@ for ($i = 0; $i -lt $arguments.Count; $i++) {
         if ($i + 1 -ge $arguments.Count) { [Console]::Error.WriteLine('--format requires a value'); exit 1 }
         $format = [string]$arguments[++$i]
     } elseif ($arguments[$i] -in '-h', '--help') {
-        [Console]::Out.WriteLine('session-start.ps1 [--format claude|plain|agy|hermes|codex-full]')
+        [Console]::Out.WriteLine('session-start.ps1 [--format claude|plain|agy|agy-compact|hermes|codex-full]')
         exit 0
     } else {
         [Console]::Error.WriteLine("session-start.ps1: unknown argument: $($arguments[$i])")
         exit 1
     }
+}
+if ($format -eq 'agy-compact') {
+    $result = Invoke-ChoirboyPython $generator @('compact-agy')
+    if ($result.ExitCode -ne 0) { throw 'Choirboy compact context generation failed' }
+    [Console]::Out.WriteLine($result.Output)
+    exit 0
 }
 if ($format -notin @('claude', 'plain', 'agy', 'hermes', 'codex-full')) {
     [Console]::Error.WriteLine("session-start.ps1: unknown format: $format")

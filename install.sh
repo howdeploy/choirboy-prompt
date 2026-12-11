@@ -8,6 +8,9 @@
 # Usage:
 #   ./install.sh                      install into every detected runtime
 #   ./install.sh --target claude,opencode  install only into the listed runtimes
+#   ./install.sh --target omp,agy --context-profile compact
+#                                     topic map instead of full context (default: full)
+#                                     rerun after editing OMP project headings or references
 #   ./install.sh --uninstall          remove the plugin from the selected runtimes
 #   ./install.sh --list               show runtimes and install status
 #   ./install.sh --instructions FILE  (un)register a managed pointer block in FILE
@@ -59,10 +62,11 @@ LIST_ONLY=0
 SCOPE="user"
 SETTINGS_FILE=""
 TARGETS=""
+CONTEXT_PROFILE=full
 INSTRUCTIONS_FILES=()
 
 usage() {
-  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -70,6 +74,7 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)       TARGETS="${2:?--target requires a comma-separated list}"; shift ;;
+    --context-profile) CONTEXT_PROFILE="${2:?--context-profile requires full or compact}"; shift ;;
     --uninstall)    UNINSTALL=1 ;;
     --list)         LIST_ONLY=1 ;;
     --instructions) INSTRUCTIONS_FILES+=("${2:?--instructions requires a path}"); shift ;;
@@ -80,6 +85,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+case "$CONTEXT_PROFILE" in
+  full) ;;
+  compact)
+    [[ "$TARGETS" =~ ^(omp|agy)([,\ ]+(omp|agy))*$ ]] && [ ${#INSTRUCTIONS_FILES[@]} -eq 0 ] \
+      || die "compact requires explicit --target omp, agy or omp,agy without --instructions"
+    ;;
+  *) die "--context-profile requires full or compact" ;;
+esac
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 if [ "$UNINSTALL" = 0 ] && [ "$LIST_ONLY" = 0 ] \
@@ -220,7 +234,8 @@ target_installed() {
               && grep -qF "$HOOK_SCRIPT" "$HOME/.hermes/config.yaml" 2>/dev/null \
               && grep -qF "$HOOK_SCRIPT" "$HOME/.hermes/shell-hooks-allowlist.json" 2>/dev/null ;;
     kimi)   kimi_hooks_current 2>/dev/null ;;
-    agy) [ "$(agy_hooks status 2>/dev/null || true)" = current ] ;;
+    agy) [ "$(agy_hooks status full 2>/dev/null || true)" = current ] \
+          || [ "$(agy_hooks status compact 2>/dev/null || true)" = current ] ;;
     gemini) grep -qF "$REGISTRATION_MARK" "$HOME/.gemini/GEMINI.md" 2>/dev/null \
               && grep -qF "$ARTIFACT_GENERATOR" "$HOME/.gemini/GEMINI.md" 2>/dev/null ;;
     grok)   grep -qF "$REGISTRATION_MARK" "$HOME/.grok/AGENTS.md" 2>/dev/null \
@@ -228,8 +243,7 @@ target_installed() {
     grokbot) [ "$(grokbot_workflow "$HOME/.grokbot/choirboy-context/SKILL.md" status 2>/dev/null || true)" = current ] ;;
     pi)     instruction_current "$HOME/.pi/agent/APPEND_SYSTEM.md" \
               && skill_link_current "$HOME/.pi/agent/skills/load-context" ;;
-    omp)    instruction_current "$HOME/.omp/agent/AGENTS.md" \
-              && skill_link_current "$HOME/.omp/agent/skills/load-context" ;;
+    omp)    omp_current ;;
     llama)  instruction_current "$HOME/.config/llama.cpp/choirboy-system-prompt.md" \
               && skill_link_current "$HOME/.config/llama.cpp/skills/load-context" \
               && llama_ui_current ;;
@@ -1182,9 +1196,34 @@ do_pi() {
   install_skill_link "$HOME/.pi/agent/skills/load-context"
 }
 
+omp_compact_block() {
+  local context
+  context="$(python3 "$ARTIFACT_GENERATOR" compact-context)" || return 1
+  printf '<!-- %s START -->\nLifecycle registration: `%s`.\n\n%s\n<!-- %s END -->\n' \
+    "$MARK" "$REGISTRATION_MARK" "$context" "$MARK"
+}
+
+omp_current() {
+  local file="$HOME/.omp/agent/AGENTS.md" link="$HOME/.omp/agent/skills/load-context" expected
+  if skill_link_current "$link"; then
+    instruction_current "$file"
+  else
+    [ -f "$file" ] || return 1
+    expected="$(omp_compact_block 2>/dev/null)" || return 1
+    [[ "$(<"$file")" == *"$expected"* ]]
+  fi
+}
+
 do_omp() {
-  do_instructions "$HOME/.omp/agent/AGENTS.md" html "omp"
-  install_skill_link "$HOME/.omp/agent/skills/load-context"
+  local file="$HOME/.omp/agent/AGENTS.md" link="$HOME/.omp/agent/skills/load-context"
+  if [ "$CONTEXT_PROFILE" = compact ] && [ "$UNINSTALL" = 0 ]; then
+    omp_compact_block | block_sync "$file" "<!-- $MARK START -->" "<!-- $MARK END -->"
+    # The full skill's discovery description requests automatic loading.
+    UNINSTALL=1 install_skill_link "$link"
+  else
+    do_instructions "$file" html "omp"
+    install_skill_link "$link"
+  fi
 }
 
 do_llama() {
@@ -1211,6 +1250,7 @@ do_gemini() {
 agy_hooks() {
   local start_command stop_command
   start_command="$(python3 -c 'import shlex,sys; print("bash " + shlex.quote(sys.argv[1]) + " --format agy")' "$HOOK_SCRIPT")"
+  if [ "${2:-$CONTEXT_PROFILE}" = compact ]; then start_command+="-compact"; fi
   stop_command="$(python3 -c 'import shlex,sys; print("bash " + shlex.quote(sys.argv[1]))' "$STOP_HOOK_SCRIPT")"
   python3 "$PLUGIN_ROOT/scripts/agy-hooks.py" "$HOME/.gemini/config/hooks.json" "$1" "$start_command" "$stop_command"
 }
@@ -1377,7 +1417,7 @@ for t in $TARGETS; do
   if [ "$UNINSTALL" = 0 ]; then
     case "$t" in
       codex) echo 'codex: use fork_turns="all" after loading lore; always include the load-context path as a fallback for subagents.' ;;
-      agy) echo 'agy: SessionStart loads lore in the parent and native subagents, not on every message (verified in WSL and Windows).' ;;
+      agy) echo "agy: SessionStart context profile: $CONTEXT_PROFILE" ;;
     esac
   fi
 done
@@ -1392,6 +1432,8 @@ done
 
 if [ "$UNINSTALL" = 1 ]; then
   echo "agent-plugin: uninstall complete"
+elif [ "$CONTEXT_PROFILE" = compact ]; then
+  echo "agent-plugin: compact profile installed — rerun to refresh the OMP topic map"
 else
   echo "agent-plugin: install complete — the next agent session will author or load project artifacts"
 fi

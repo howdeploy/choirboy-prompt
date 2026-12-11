@@ -32,6 +32,7 @@ $script:ListOnly = $false
 $script:Scope = 'user'
 $script:SettingsFile = ''
 $script:TargetSpec = ''
+$script:ContextProfile = 'full'
 $script:InstructionsFiles = [Collections.Generic.List[string]]::new()
 $script:CliArgs = @($args)
 
@@ -40,6 +41,8 @@ function Write-Usage {
 PowerShell installer for Choirboy Prompt.
 
   --target LIST       comma-separated targets; use "none" for no runtimes
+  --context-profile full|compact  default: full; compact requires --target omp,agy
+                      or either alone. Reinstall to refresh the OMP topic map.
   --uninstall         remove this installer's registrations
   --list              show detected target status
   --instructions FILE add or remove a managed instruction block (repeatable)
@@ -448,7 +451,10 @@ function Test-TargetInstalled([string] $Target) {
             } catch { return $false }
         }
         'agy' {
-            try { return ((Set-AgyHooks 'status') -join '') -eq 'current' }
+            try {
+                return ((Set-AgyHooks 'status' 'full') -join '') -eq 'current' -or
+                    ((Set-AgyHooks 'status' 'compact') -join '') -eq 'current'
+            }
             catch { return $false }
         }
         'opencode' { return (Test-ExactManagedFile $path (New-OpenCodePlugin)) }
@@ -463,7 +469,14 @@ function Test-TargetInstalled([string] $Target) {
         'grok' { return (Test-InstructionCurrent $path) }
         'grokbot' { return (Test-ExactManagedFile $path (New-GrokBotWorkflow)) }
         'pi' { return (Test-InstructionCurrent $path) -and (Test-SkillLinkCurrent (Join-Path $script:HomePath '.pi/agent/skills/load-context')) }
-        'omp' { return (Test-InstructionCurrent $path) -and (Test-SkillLinkCurrent (Join-Path $script:HomePath '.omp/agent/skills/load-context')) }
+        'omp' {
+            if (Test-SkillLinkCurrent (Join-Path $script:HomePath '.omp/agent/skills/load-context')) {
+                return Test-InstructionCurrent $path
+            }
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+            try { return Test-FileContains $path @((New-OmpCompactBlock).TrimEnd()) }
+            catch { return $false }
+        }
         'llama' {
             $prompt = Join-Path $script:HomePath '.config/llama.cpp/choirboy-system-prompt.md'
             return (Test-InstructionCurrent $prompt) -and
@@ -742,9 +755,9 @@ function Test-SkillLinkCurrent([string] $Destination) {
     } catch { return $false }
 }
 
-function Set-SkillLink([string] $Destination) {
+function Set-SkillLink([string] $Destination, [switch] $Remove) {
     $source = Join-Path $script:PluginRoot 'skills/load-context'
-    if ($script:Uninstall) {
+    if ($script:Uninstall -or $Remove) {
         if (Test-SkillLinkCurrent $Destination) {
             Remove-Item -LiteralPath $Destination -Force
             Write-Host "  skill link removed: $Destination"
@@ -967,10 +980,22 @@ function Invoke-DoPi {
     Set-SkillLink (Join-Path $script:HomePath '.pi/agent/skills/load-context')
 }
 
+function New-OmpCompactBlock {
+    $context = (Invoke-Python @($script:ArtifactGenerator, 'compact-context')) -join "`n"
+    $registration = 'Lifecycle registration: `' + $script:RegistrationMark + '`.'
+    return "<!-- $($script:Mark) START -->`n$registration`n`n$context`n<!-- $($script:Mark) END -->`n"
+}
+
 function Invoke-DoOmp {
     $path = Get-TargetPath 'omp'
-    Write-InstructionBlock $path 'html' 'omp'
-    Set-SkillLink (Join-Path $script:HomePath '.omp/agent/skills/load-context')
+    $link = Join-Path $script:HomePath '.omp/agent/skills/load-context'
+    if ($script:ContextProfile -eq 'compact' -and -not $script:Uninstall) {
+        Sync-ManagedBlock $path "<!-- $($script:Mark) START -->" "<!-- $($script:Mark) END -->" (New-OmpCompactBlock)
+        Set-SkillLink $link -Remove
+    } else {
+        Write-InstructionBlock $path 'html' 'omp'
+        Set-SkillLink $link
+    }
 }
 
 function Invoke-DoLlama {
@@ -990,8 +1015,9 @@ function Invoke-DoLlama {
 
 function Invoke-DoGemini { Write-InstructionBlock (Get-TargetPath 'gemini') 'html' 'gemini' }
 
-function Set-AgyHooks([string] $Mode) {
-    $start = Get-HookCommand $script:HookScript '--format agy' -Encoded
+function Set-AgyHooks([string] $Mode, [string] $ProfileName = $script:ContextProfile) {
+    $format = if ($ProfileName -eq 'compact') { 'agy-compact' } else { 'agy' }
+    $start = Get-HookCommand $script:HookScript "--format $format" -Encoded
     $stop = Get-HookCommand $script:StopHookScript -Encoded
     return Invoke-Python @((Join-Path $script:PluginRoot 'scripts/agy-hooks.py'), (Get-TargetPath 'agy'), $Mode, $start, $stop)
 }
@@ -1060,6 +1086,11 @@ function Parse-InstallerArguments {
                 if ($i + 1 -ge $script:CliArgs.Count) { Stop-Installer '--target requires a comma-separated list' }
                 $script:TargetSpec = [string]$script:CliArgs[++$i]
             }
+            '--context-profile' {
+                if ($i + 1 -ge $script:CliArgs.Count) { Stop-Installer '--context-profile requires full or compact' }
+                $script:ContextProfile = [string]$script:CliArgs[++$i]
+                if ($script:ContextProfile -cnotin 'full','compact') { Stop-Installer '--context-profile requires full or compact' }
+            }
             '--uninstall' { $script:Uninstall = $true }
             '--list' { $script:ListOnly = $true }
             '--instructions' {
@@ -1074,6 +1105,10 @@ function Parse-InstallerArguments {
             { $_ -in '-h', '--help' } { Write-Usage; exit 0 }
             default { Write-Usage; Stop-Installer "unknown argument: $arg" }
         }
+    }
+    if ($script:ContextProfile -eq 'compact' -and
+        ($script:TargetSpec -cnotmatch '^(omp|agy)([,\s]+(omp|agy))*$' -or $script:InstructionsFiles.Count)) {
+        Stop-Installer 'compact requires explicit --target omp, agy or omp,agy without --instructions'
     }
     if ($script:TargetSpec) {
         if ($script:TargetSpec -eq 'none') { $script:Targets = @() }
@@ -1125,7 +1160,7 @@ function Invoke-InstallerMain {
         if (-not $script:Uninstall) {
             switch ($target) {
                 'codex' { Write-Host 'codex: use fork_turns="all" after loading lore; always include the load-context path as a fallback for subagents.' }
-                'agy' { Write-Host 'agy: SessionStart loads lore in the parent and native subagents, not on every message (verified in WSL and Windows).' }
+                'agy' { Write-Host "agy: SessionStart context profile: $($script:ContextProfile)" }
             }
         }
     }
@@ -1134,6 +1169,7 @@ function Invoke-InstallerMain {
         Write-InstructionBlock $file $style "file:$file"
     }
     if ($script:Uninstall) { Write-Host 'agent-plugin: uninstall complete' }
+    elseif ($script:ContextProfile -eq 'compact') { Write-Host 'agent-plugin: compact profile installed — rerun to refresh the OMP topic map' }
     else { Write-Host 'agent-plugin: install complete — the next agent session will author or load project artifacts' }
 }
 

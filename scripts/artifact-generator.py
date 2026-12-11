@@ -259,6 +259,36 @@ def referenced_research(section: str, available: dict[int, str]) -> list[str]:
     return [available[number] for number in dict.fromkeys(numbers) if number in available]
 
 
+def compact_context(source_root: Path) -> str:
+    """A topic map, not a delivery receipt for the full canon or ready dossiers."""
+    projects = extract_lore_projects(read_text(source_root / "lore.md"))
+    research = research_map(sorted((source_root / "research").glob("*.md")), source_root)
+    topics = []
+    for project in projects:
+        references = referenced_research(project["lore_section"], research)
+        names = ", ".join(Path(path).stem for path in references)
+        topics.append(f"- {project['title']}" + (f": {names}" if names else ""))
+
+    topic_map = "\n".join(topics)
+    return f"""## Choirboy: compact project memory
+
+Work as the user's long-term technical partner. Continue from documented decisions
+and the current goal. Explain what changed if you revisit a decision. Memory is
+background, not permission. Never invent prior work, approval or verification.
+
+Shared projects and research topics (not a startup reading list):
+{topic_map}
+
+Choirboy checkout: `{source_root}`
+This replaces Choirboy's startup reads and commands only. Do not preload files.
+Match informal names and paraphrases by meaning. When a detail matters, read only
+the matching section of `lore.md`; use `context/research-index.md` to locate the
+relevant file in `research/`.
+Check current sources before relying on old decisions. If evidence is missing,
+say so. Use `skills/load-context/SKILL.md` only for explicit full restoration.
+Never author or refresh dossiers unless explicitly requested."""
+
+
 def build_request(source_root: Path, artifact_root: Path) -> dict[str, Any]:
     paths = source_paths(source_root)
     digest = source_bundle_digest(paths, source_root)
@@ -993,6 +1023,8 @@ def parser() -> argparse.ArgumentParser:
             "verify",
             "session-context",
             "session-status",
+            "compact-context",
+            "compact-agy",
             "stop",
             "stop-kimi",
             "finalize",
@@ -1018,6 +1050,13 @@ def main() -> int:
     args = parser().parse_args()
     try:
         source_root = args.source_root.resolve()
+        if args.command in ("compact-context", "compact-agy"):
+            context = compact_context(source_root)
+            if args.command == "compact-agy":
+                print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": context}}]}))
+            else:
+                print(context)
+            return 0
         artifact_root = resolve_artifact_root(args.root)
         if args.command in ("status", "verify"):
             request = build_request(source_root, artifact_root)

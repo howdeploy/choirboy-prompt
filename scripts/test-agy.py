@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Focused AGY configuration and Bash installer regression checks."""
+"""Focused AGY configuration and OMP/AGY installer regression checks."""
 
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -53,6 +55,99 @@ class AgyHooksTests(unittest.TestCase):
     def test_missing_uninstall_does_not_create_files(self):
         self.assertEqual(self.configure("uninstall"), "unchanged")
         self.assertFalse(self.path.exists())
+
+    def test_compact_map_uses_checkout_topics_without_preparing_artifacts(self):
+        (self.root / "research").mkdir()
+        for name in ("01-orchard", "02-market", "03-unrelated"):
+            (self.root / "research" / (name + ".md")).write_text("research body")
+        lore = self.root / "lore.md"
+        lore.write_text("### Café\nPrivate decision. (`research/01`–`02`)\n", encoding="utf-8")
+        output = subprocess.check_output([
+            sys.executable, str(ROOT / "scripts/artifact-generator.py"), "compact-context",
+            "--source-root", str(self.root), "--root", str(self.root / "artifacts"),
+        ], encoding="utf-8")
+        self.assertIn("Café: 01-orchard, 02-market", output)
+        self.assertIn(str(self.root.resolve()), output)
+        for excluded in ("Private decision", "research body", "03-unrelated", "<choirboy-context>"):
+            self.assertNotIn(excluded, output)
+        self.assertFalse((self.root / "artifacts").exists())
+
+    @unittest.skipIf(os.name == "nt", "Native Windows adapters are covered by test-powershell.ps1")
+    def test_compact_install_delivery_switch_and_uninstall(self):
+        # Exercise the actual registered command, including shell quoting.
+        checkout = self.root / "team's checkout"
+        for name in ("install.sh", "scripts/artifact-generator.py", "scripts/agy-hooks.py",
+                     ".claude-plugin/plugin.json", "hooks/session-start.sh", "skills/load-context/SKILL.md",
+                     "prompt.md", "user.md", "security-posture.md", "context/research-index.md"):
+            (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, checkout / name)
+        (checkout / "research").mkdir()
+        lore = checkout / "lore.md"
+        lore.write_text("### Orchard\nDecision details\n")
+        agent = self.root / ".omp/agent/AGENTS.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_text("User rules\n")
+        link = agent.parent / "skills/load-context"
+        (self.root / ".gemini/antigravity-cli").mkdir(parents=True)
+        env = dict(os.environ, HOME=str(self.root), CHOIRBOY_ARTIFACTS_DIR=str(self.root / "artifacts"),
+                   CHOIRBOY_BUNDLE_DIR=str(self.root / "no-bundle"))
+
+        def install(*args):
+            return subprocess.check_output(["bash", str(checkout / "install.sh"), "--target",
+                                            "omp,agy", *args], env=env, text=True)
+
+        def delivered():
+            entry = json.loads(self.path.read_text())[hooks.NAME]
+            output = subprocess.check_output(entry["SessionStart"][0]["command"], shell=True,
+                                             env=env, input="{}", text=True)
+            return json.loads(output)["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+        compact = ("--context-profile", "compact")
+        install()
+        self.assertTrue(link.is_symlink())
+        self.assertIn("<choirboy-context>", delivered())
+        install(*compact)
+        context = delivered()
+        self.assertIn("Orchard", context)
+        self.assertIn("context/research-index.md", context)
+        for excluded in ("Decision details", "session-context", "<choirboy-context>", "choirboy-delivery"):
+            self.assertNotIn(excluded, context)
+        self.assertFalse(link.is_symlink())
+        before = agent.read_text()
+        self.assertIn(context, before)
+        self.assertTrue(before.startswith("User rules\n"))
+        install(*compact)
+        self.assertEqual(agent.read_text(), before)
+        listing = install("--list")
+        for target in ("omp", "agy"):
+            self.assertRegex(listing, rf"(?m)^{target}\s+installed\b")
+
+        lore.write_text("### Vineyard\nNew details\n")
+        self.assertIn("Vineyard", delivered())
+        self.assertRegex(install("--list"), r"(?m)^omp\s+stale\b")
+        install(*compact)
+        self.assertIn(delivered(), agent.read_text())
+        install("--context-profile", "full")
+        self.assertTrue(link.is_symlink())
+        self.assertIn("session-context", agent.read_text())
+        self.assertIn("<choirboy-context>", delivered())
+        install(*compact)
+        link.mkdir()
+        (link / "mine").write_text("keep")
+        install(*compact)
+        install("--uninstall")
+        self.assertEqual((link / "mine").read_text(), "keep")
+        self.assertEqual(agent.read_text().strip(), "User rules")
+        self.assertNotIn(hooks.NAME, json.loads(self.path.read_text()))
+
+    @unittest.skipIf(os.name == "nt", "Native Windows adapters are covered by test-powershell.ps1")
+    def test_invalid_profiles_do_not_install_any_targets(self):
+        env = dict(os.environ, HOME=str(self.root), CHOIRBOY_ARTIFACTS_DIR=str(self.root / "artifacts"))
+        for args in (["--context-profile", "compact"], ["--target", "agy", "--context-profile", "bad"],
+                     ["--target", "omp,gemini", "--context-profile", "compact"]):
+            result = subprocess.run(["bash", str(ROOT / "install.sh"), *args], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(self.root.iterdir()), [])
 
     @unittest.skipIf(os.name == "nt", "Native Windows adapters are covered by test-powershell.ps1")
     def test_bash_installer_and_adapter(self):
