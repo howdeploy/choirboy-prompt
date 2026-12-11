@@ -981,7 +981,14 @@ function Invoke-DoPi {
 }
 
 function New-OmpCompactBlock {
-    $context = (Invoke-Python @($script:ArtifactGenerator, 'compact-context')) -join "`n"
+    # The generator writes UTF-8 even when the console uses an OEM code page.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $context = (Invoke-Python @($script:ArtifactGenerator, 'compact-context')) -join "`n"
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     $registration = 'Lifecycle registration: `' + $script:RegistrationMark + '`.'
     return "<!-- $($script:Mark) START -->`n$registration`n`n$context`n<!-- $($script:Mark) END -->`n"
 }

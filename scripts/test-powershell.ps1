@@ -93,9 +93,19 @@ if len(sys.argv) > 2:
     Invoke-DoOmp
     $script:CliArgs = @('--target', 'omp,agy', '--context-profile', 'compact')
     Parse-InstallerArguments
-    Invoke-DoOmp
-    Invoke-DoAgy
     $ompPath = Get-TargetPath 'omp'
+    $savedEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
+        Invoke-DoOmp
+        Assert-Condition ((Read-Text $ompPath).Contains('café — привет 你好')) 'Compact OMP corrupted Unicode under CP437'
+        Assert-Condition ([Console]::OutputEncoding.CodePage -eq 437) 'OMP install changed the console encoding'
+        Assert-Condition (Test-TargetInstalled 'omp') 'Compact OMP block not recognized under CP437'
+        Assert-Condition ([Console]::OutputEncoding.CodePage -eq 437) 'OMP status changed the console encoding'
+    } finally {
+        [Console]::OutputEncoding = $savedEncoding
+    }
+    Invoke-DoAgy
     $link = Join-Path $script:HomePath '.omp/agent/skills/load-context'
     Assert-Condition (-not (Test-Path -LiteralPath $link)) 'Compact OMP retained the automatic loader'
     Assert-Condition (Test-TargetInstalled 'omp') 'Compact OMP block not recognized'
