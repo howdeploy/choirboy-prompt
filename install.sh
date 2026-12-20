@@ -31,6 +31,8 @@
 #                                         always-on instruction block + load-context skill
 #   omp      ~/.omp/agent/AGENTS.md      Oh My Pi user context + load-context skill
 #   llama    ~/.config/llama.cpp/        llama-server UI system message + skill
+#   openghost ~/OpenGhost/rules.json     chunked SessionStart + Stop rules (OpenGhost)
+#                                         + load-context and diagnose skills
 #
 # Any other agent that reads an instructions file can be wired up with
 # --instructions PATH (repeatable). All changes are idempotent, marked with
@@ -43,6 +45,7 @@ REGISTRATION_VERSION="2"
 REGISTRATION_MARK="$MARK:registration=$REGISTRATION_VERSION"
 HOOK_SCRIPT="$PLUGIN_ROOT/hooks/session-start.sh"
 STOP_HOOK_SCRIPT="$PLUGIN_ROOT/hooks/artifact-stop.sh"
+OPENGHOST_SESSION_HOOK_SCRIPT="$PLUGIN_ROOT/hooks/openghost-session-start.sh"
 KIMI_SESSION_HOOK_SCRIPT="$PLUGIN_ROOT/hooks/kimi-session-start.sh"
 KIMI_PROMPT_HOOK_SCRIPT="$PLUGIN_ROOT/hooks/kimi-user-prompt.sh"
 KIMI_STOP_HOOK_SCRIPT="$PLUGIN_ROOT/hooks/kimi-artifact-stop.sh"
@@ -52,7 +55,13 @@ ARTIFACT_GENERATOR="$PLUGIN_ROOT/scripts/artifact-generator.py"
 # The full lore is not sent through this hook.
 CODEX_CONTEXT_LIMIT="4000"
 KIMI_HOME="${KIMI_CODE_HOME:-$HOME/.kimi-code}"
-ALL_TARGETS="claude codex opencode hermes kimi gemini agy grok grokbot pi omp llama"
+OPENGHOST_HOME="${OPENGHOST_HOME:-$HOME/OpenGhost}"
+# OpenGhost cuts each rule action's text at 10,000 characters but joins the
+# texts of every action of one rule, so the fixed lore arrives as numbered
+# chunks, one action per chunk. Both numbers must match the adapter scripts.
+OPENGHOST_CHUNK_UNITS=9000
+OPENGHOST_SLOTS=24
+ALL_TARGETS="claude codex opencode hermes kimi gemini agy grok grokbot pi omp llama openghost"
 
 UNINSTALL=0
 LIST_ONLY=0
@@ -62,7 +71,7 @@ TARGETS=""
 INSTRUCTIONS_FILES=()
 
 usage() {
-  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -109,6 +118,8 @@ target_present() {
               || command -v llamafile >/dev/null 2>&1 \
               || [ -d "$HOME/.config/llama.cpp" ] \
               || [ -d "$HOME/.llama" ] ;;
+    openghost) command -v openghost >/dev/null 2>&1 \
+                 || [ -d "$OPENGHOST_HOME" ] ;;
     *) return 1 ;;
   esac
 }
@@ -233,6 +244,9 @@ target_installed() {
     llama)  instruction_current "$HOME/.config/llama.cpp/choirboy-system-prompt.md" \
               && skill_link_current "$HOME/.config/llama.cpp/skills/load-context" \
               && llama_ui_current ;;
+    openghost) [ "$(openghost_hooks status 2>/dev/null || true)" = current ] \
+                 && skill_link_current "$HOME/.agents/skills/load-context" \
+                 && skill_link_current "$HOME/.agents/skills/diagnose" ;;
     *) return 1 ;;
   esac
 }
@@ -257,6 +271,9 @@ target_managed_present() {
     llama)  grep -qF "$MARK" "$HOME/.config/llama.cpp/choirboy-system-prompt.md" 2>/dev/null \
               || [ -e "$HOME/.config/llama.cpp/skills/load-context" ] \
               || [ -f "$HOME/.config/llama.cpp/choirboy-ui.json" ] ;;
+    openghost) grep -qF "$MARK" "$OPENGHOST_HOME/rules.json" 2>/dev/null \
+                 || [ -e "$HOME/.agents/skills/load-context" ] \
+                 || [ -e "$HOME/.agents/skills/diagnose" ] ;;
     *) return 1 ;;
   esac
 }
@@ -1070,20 +1087,22 @@ EOF
   fi
 }
 
-# skill_link_current DEST — true when DEST is a symlink to this checkout's skill.
+# skill_link_current DEST — true when DEST is a symlink to a skill of this
+# checkout. The last path segment of DEST names the skill.
 skill_link_current() {
-  local dest="$1" src got
+  local dest="$1" name="${1##*/}" src got
   [ -L "$dest" ] || return 1
-  src="$(cd "$PLUGIN_ROOT/skills/load-context" && pwd -P)"
+  src="$(cd "$PLUGIN_ROOT/skills/$name" && pwd -P)"
   got="$(cd "$dest" 2>/dev/null && pwd -P)" || return 1
   [ "$got" = "$src" ]
 }
 
-# install_skill_link DEST — symlink this checkout's load-context skill into a
-# harness skill directory. A real directory or a foreign symlink is refused.
+# install_skill_link DEST — symlink a skill of this checkout into a harness
+# skill directory. A real directory or a foreign symlink is refused.
 install_skill_link() {
   local dest="$1"
-  local src="$PLUGIN_ROOT/skills/load-context"
+  local name="${dest##*/}"
+  local src="$PLUGIN_ROOT/skills/$name"
   if [ "$UNINSTALL" = 1 ]; then
     if skill_link_current "$dest"; then
       rm "$dest"
@@ -1222,6 +1241,43 @@ do_agy() {
   agy_hooks "$mode"
 }
 
+# OpenGhost runs a command action through sh on Linux/macOS and through Git
+# Bash (or PowerShell when Git Bash is missing) on Windows, so the registered
+# command has to work in all three. A bash script is the one that does.
+openghost_start_template() {
+  python3 - "$OPENGHOST_SESSION_HOOK_SCRIPT" <<'PY'
+import shlex, sys
+print("bash " + shlex.quote(sys.argv[1]) + " chunk {index}")
+PY
+}
+
+openghost_stop_command() {
+  python3 -c 'import shlex,sys; print("bash " + shlex.quote(sys.argv[1]))' "$STOP_HOOK_SCRIPT"
+}
+
+openghost_hooks() {
+  python3 "$PLUGIN_ROOT/scripts/openghost-hooks.py" "$OPENGHOST_HOME/rules.json" "$1" \
+    "$(openghost_start_template)" \
+    "$(openghost_stop_command)" \
+    --shell bash \
+    --slots "$OPENGHOST_SLOTS"
+}
+
+do_openghost() {
+  local mode=install
+  [ "$UNINSTALL" = 0 ] || mode=uninstall
+  echo "openghost: $mode chunked SessionStart/Stop rules in $OPENGHOST_HOME/rules.json"
+  local status
+  status="$(openghost_hooks "$mode")"
+  case "$status" in
+    changed) echo "  rules updated" ;;
+    unchanged) echo "  rules already current — skipped" ;;
+    *) echo "  rules $status" ;;
+  esac
+  install_skill_link "$HOME/.agents/skills/load-context"
+  install_skill_link "$HOME/.agents/skills/diagnose"
+}
+
 do_grok() {
   do_instructions "$HOME/.grok/AGENTS.md" html "grok"
 }
@@ -1290,6 +1346,7 @@ discover_legacy_artifact_roots() {
     "$HOME/.pi/agent/APPEND_SYSTEM.md" \
     "$HOME/.omp/agent/AGENTS.md" \
     "$HOME/.config/llama.cpp/choirboy-system-prompt.md" \
+    "$OPENGHOST_HOME/rules.json" \
     ${INSTRUCTIONS_FILES[@]+"${INSTRUCTIONS_FILES[@]}"} <<'PY'
 import re, sys
 from pathlib import Path
@@ -1348,6 +1405,7 @@ if [ "$LIST_ONLY" = 1 ]; then
       pi)     loc="$HOME/.pi/agent/APPEND_SYSTEM.md" ;;
       omp)    loc="$HOME/.omp/agent/AGENTS.md" ;;
       llama)  loc="$HOME/.config/llama.cpp/choirboy-system-prompt.md" ;;
+      openghost) loc="$OPENGHOST_HOME/rules.json" ;;
     esac
     printf '%-8s %-10s %s\n' "$t" "$s" "$loc"
   done
@@ -1371,13 +1429,14 @@ fi
 
 for t in $TARGETS; do
   case "$t" in
-    claude|codex|opencode|hermes|kimi|gemini|agy|grok|grokbot|pi|omp|llama) "do_$t" ;;
+    claude|codex|opencode|hermes|kimi|gemini|agy|grok|grokbot|pi|omp|llama|openghost) "do_$t" ;;
     *) die "unknown target: $t (known: $(echo "$ALL_TARGETS" | tr ' ' ','))" ;;
   esac
   if [ "$UNINSTALL" = 0 ]; then
     case "$t" in
       codex) echo 'codex: use fork_turns="all" after loading lore; always include the load-context path as a fallback for subagents.' ;;
       agy) echo 'agy: SessionStart loads lore in the parent and native subagents, not on every message (verified in WSL and Windows).' ;;
+      openghost) echo "openghost: the fixed lore arrives in $OPENGHOST_SLOTS parts; each OpenGhost action is cut at 10,000 characters, so the parts stay whole." ;;
     esac
   fi
 done

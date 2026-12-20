@@ -24,9 +24,15 @@ $script:KimiStopHookScript = Join-Path $script:PluginRoot "hooks/kimi-artifact-s
 $script:ArtifactGenerator = Join-Path $script:PluginRoot 'scripts/artifact-generator.py'
 $script:BuildContext = Join-Path $script:PluginRoot 'scripts/build-context.py'
 $script:CodexContextLimit = 4000
-$script:AllTargets = @('claude', 'codex', 'opencode', 'hermes', 'kimi', 'gemini', 'agy', 'grok', 'grokbot', 'pi', 'omp', 'llama')
+# OpenGhost cuts each rule action's text at 10,000 characters but joins the
+# texts of every action of one rule, so the fixed lore arrives as numbered
+# chunks, one action per chunk. Both numbers must match the adapter scripts.
+$script:OpenGhostChunkUnits = 9000
+$script:OpenGhostSlots = 24
+$script:AllTargets = @('claude', 'codex', 'opencode', 'hermes', 'kimi', 'gemini', 'agy', 'grok', 'grokbot', 'pi', 'omp', 'llama', 'openghost')
 $script:HomePath = if ($HOME) { [IO.Path]::GetFullPath($HOME) } else { [Environment]::GetFolderPath('UserProfile') }
 $script:KimiHome = if ($env:KIMI_CODE_HOME) { [IO.Path]::GetFullPath($env:KIMI_CODE_HOME) } else { Join-Path $script:HomePath '.kimi-code' }
+$script:OpenGhostHome = if ($env:OPENGHOST_HOME) { [IO.Path]::GetFullPath($env:OPENGHOST_HOME) } else { Join-Path $script:HomePath 'OpenGhost' }
 $script:Uninstall = $false
 $script:ListOnly = $false
 $script:Scope = 'user'
@@ -47,7 +53,7 @@ PowerShell installer for Choirboy Prompt.
   --settings PATH     use an explicit Claude settings file
   -h, --help          show this help
 
-Targets: claude,codex,opencode,hermes,kimi,gemini,agy,grok,grokbot,pi,omp,llama
+Targets: claude,codex,opencode,hermes,kimi,gemini,agy,grok,grokbot,pi,omp,llama,openghost
 '@
 }
 
@@ -125,6 +131,7 @@ function Get-TargetPath([string] $Target) {
         'pi'       { return (Join-Path $script:HomePath '.pi/agent/APPEND_SYSTEM.md') }
         'omp'      { return (Join-Path $script:HomePath '.omp/agent/AGENTS.md') }
         'llama'    { return (Join-Path $script:HomePath '.config/llama.cpp/choirboy-system-prompt.md') }
+        'openghost' { return (Join-Path $script:OpenGhostHome 'rules.json') }
         default    { Stop-Installer "unknown target: $Target" }
     }
 }
@@ -147,6 +154,7 @@ function Test-TargetPresent([string] $Target) {
         'pi' { Join-Path $script:HomePath '.pi' }
         'omp' { Join-Path $script:HomePath '.omp' }
         'llama' { Join-Path $script:HomePath '.config/llama.cpp' }
+        'openghost' { $script:OpenGhostHome }
     }
     $commands = switch ($Target) {
         'grokbot' { @('grokbot', 'grok-bot') }
@@ -470,6 +478,12 @@ function Test-TargetInstalled([string] $Target) {
                 (Test-SkillLinkCurrent (Join-Path $script:HomePath '.config/llama.cpp/skills/load-context')) -and
                 (Test-LlamaUiCurrent $prompt)
         }
+        'openghost' {
+            try { return ((Set-OpenGhostHooks 'status') -join '') -eq 'current' -and
+                (Test-SkillLinkCurrent (Join-Path $script:HomePath '.agents/skills/load-context')) -and
+                (Test-SkillLinkCurrent (Join-Path $script:HomePath '.agents/skills/diagnose')) }
+            catch { return $false }
+        }
     }
     return $false
 }
@@ -511,6 +525,11 @@ function Test-TargetManagedPresent([string] $Target) {
     if ($Target -eq 'llama') {
         return (Test-Path -LiteralPath (Join-Path $script:HomePath '.config/llama.cpp/skills/load-context')) -or
             (Test-Path -LiteralPath (Join-Path $script:HomePath '.config/llama.cpp/choirboy-ui.json'))
+    }
+    if ($Target -eq 'openghost') {
+        return (Test-FileContains $path @($script:Mark)) -or
+            (Test-Path -LiteralPath (Join-Path $script:HomePath '.agents/skills/load-context')) -or
+            (Test-Path -LiteralPath (Join-Path $script:HomePath '.agents/skills/diagnose'))
     }
     return $false
 }
@@ -731,11 +750,12 @@ function Resolve-DirectoryLinkPath([string] $Path) {
 }
 
 function Test-SkillLinkCurrent([string] $Destination) {
+    # The last path segment of Destination names the skill of this checkout.
+    $sourcePath = Resolve-DirectoryLinkPath (Join-Path $script:PluginRoot ('skills/' + (Split-Path -Leaf $Destination)))
     try {
         $item = Get-Item -LiteralPath $Destination -Force
         if ($item.LinkType -notin @('SymbolicLink', 'Junction')) { return $false }
         $targetPath = Resolve-DirectoryLinkPath $Destination
-        $sourcePath = Resolve-DirectoryLinkPath (Join-Path $script:PluginRoot 'skills/load-context')
         if (-not $targetPath -or -not $sourcePath) { return $false }
         $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
         return [string]::Equals($targetPath, $sourcePath, $comparison)
@@ -743,7 +763,7 @@ function Test-SkillLinkCurrent([string] $Destination) {
 }
 
 function Set-SkillLink([string] $Destination) {
-    $source = Join-Path $script:PluginRoot 'skills/load-context'
+    $source = Join-Path $script:PluginRoot ('skills/' + (Split-Path -Leaf $Destination))
     if ($script:Uninstall) {
         if (Test-SkillLinkCurrent $Destination) {
             Remove-Item -LiteralPath $Destination -Force
@@ -818,7 +838,8 @@ function Get-LifecycleLegacyRoots {
         (Join-Path $script:HomePath '.grok/AGENTS.md'),
         (Join-Path $script:HomePath '.pi/agent/APPEND_SYSTEM.md'),
         (Join-Path $script:HomePath '.omp/agent/AGENTS.md'),
-        (Join-Path $script:HomePath '.config/llama.cpp/choirboy-system-prompt.md')
+        (Join-Path $script:HomePath '.config/llama.cpp/choirboy-system-prompt.md'),
+        (Get-TargetPath 'openghost')
     ) + @($script:InstructionsFiles)
     $patterns = @(
         '(?<root>(?:[A-Za-z]:)?/[^"\r\n`]*?)/hooks/session-start[.](?:sh|ps1)',
@@ -1001,6 +1022,53 @@ function Invoke-DoAgy {
     Write-Host "agy: $mode SessionStart/Stop hooks in $(Get-TargetPath 'agy')"
     Set-AgyHooks $mode | ForEach-Object { Write-Host $_ }
 }
+
+# OpenGhost runs a command action through sh on Linux and macOS and through Git
+# Bash on Windows, falling back to PowerShell when Git Bash is missing. Each
+# platform therefore registers the adapter of its own shell.
+function Get-OpenGhostStartTemplate {
+    if ($IsWindows) {
+        $native = [IO.Path]::GetFullPath(
+            (Join-Path $script:PluginRoot 'hooks/openghost-session-start.ps1')).Replace("'", "''")
+        return "pwsh -NoProfile -ExecutionPolicy Bypass -File '$native' chunk {index}"
+    }
+    $native = Convert-ToBashPath (Join-Path $script:PluginRoot 'hooks/openghost-session-start.sh')
+    return 'bash ' + (Quote-BashDouble $native) + ' chunk {index}'
+}
+
+function Get-OpenGhostStopCommand {
+    if ($IsWindows) {
+        $native = [IO.Path]::GetFullPath(
+            (Join-Path $script:PluginRoot 'hooks/artifact-stop.ps1')).Replace("'", "''")
+        return "pwsh -NoProfile -ExecutionPolicy Bypass -File '$native'"
+    }
+    return 'bash ' + (Quote-BashDouble (Convert-ToBashPath $script:StopHookScript))
+}
+
+function Set-OpenGhostHooks([string] $Mode) {
+    $arguments = [Collections.Generic.List[string]]::new()
+    $arguments.Add((Join-Path $script:PluginRoot 'scripts/openghost-hooks.py'))
+    $arguments.Add((Get-TargetPath 'openghost'))
+    $arguments.Add($Mode)
+    $arguments.Add((Get-OpenGhostStartTemplate))
+    $arguments.Add((Get-OpenGhostStopCommand))
+    if (-not $IsWindows) { $arguments.Add('--shell'); $arguments.Add('bash') }
+    $arguments.Add('--slots'); $arguments.Add([string]$script:OpenGhostSlots)
+    return Invoke-Python $arguments.ToArray()
+}
+
+function Invoke-DoOpenGhost {
+    $mode = if ($script:Uninstall) { 'uninstall' } else { 'install' }
+    Write-Host "openghost: $mode chunked SessionStart/Stop rules in $(Get-TargetPath 'openghost')"
+    $status = Set-OpenGhostHooks $mode
+    switch ([string]($status | Select-Object -Last 1)) {
+        'changed' { Write-Host '  rules updated' }
+        'unchanged' { Write-Host '  rules already current — skipped' }
+        default { Write-Host "  rules $status" }
+    }
+    Set-SkillLink (Join-Path $script:HomePath '.agents/skills/load-context')
+    Set-SkillLink (Join-Path $script:HomePath '.agents/skills/diagnose')
+}
 function Invoke-DoGrok { Write-InstructionBlock (Get-TargetPath 'grok') 'html' 'grok' }
 
 function Invoke-DoGrokBot {
@@ -1039,6 +1107,7 @@ function Invoke-Target([string] $Target) {
         'pi' { Invoke-DoPi }
         'omp' { Invoke-DoOmp }
         'llama' { Invoke-DoLlama }
+        'openghost' { Invoke-DoOpenGhost }
         default { Stop-Installer "unknown target: $Target (known: $($script:AllTargets -join ','))" }
     }
 }
@@ -1126,6 +1195,7 @@ function Invoke-InstallerMain {
             switch ($target) {
                 'codex' { Write-Host 'codex: use fork_turns="all" after loading lore; always include the load-context path as a fallback for subagents.' }
                 'agy' { Write-Host 'agy: SessionStart loads lore in the parent and native subagents, not on every message (verified in WSL and Windows).' }
+                'openghost' { Write-Host "openghost: the fixed lore arrives in $($script:OpenGhostSlots) parts; each OpenGhost action is cut at 10,000 characters, so the parts stay whole." }
             }
         }
     }

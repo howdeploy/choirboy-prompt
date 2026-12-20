@@ -13,7 +13,7 @@
 
 <p>
 <img alt="Bash 5.0+" src="https://img.shields.io/badge/bash-5.0%2B-4EAA25?style=flat-square&logo=gnubash&logoColor=white">
-<img alt="runtimes" src="https://img.shields.io/badge/runtimes-claude%20%C2%B7%20codex%20%C2%B7%20opencode%20%C2%B7%20hermes%20%C2%B7%20kimi%20%C2%B7%20gemini%20%C2%B7%20agy%20%C2%B7%20grok%20%C2%B7%20grokbot-22D3EE?style=flat-square">
+<img alt="runtimes" src="https://img.shields.io/badge/runtimes-claude%20%C2%B7%20codex%20%C2%B7%20opencode%20%C2%B7%20hermes%20%C2%B7%20kimi%20%C2%B7%20gemini%20%C2%B7%20agy%20%C2%B7%20grok%20%C2%B7%20grokbot%20%C2%B7%20pi%20%C2%B7%20omp%20%C2%B7%20llama%20%C2%B7%20openghost-22D3EE?style=flat-square">
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-3FB950?style=flat-square"></a>
 </p>
 
@@ -100,6 +100,7 @@ Plugin internals: [docs/architecture.en.md](docs/architecture.en.md).
 | Pi | `~/.pi/agent/APPEND_SYSTEM.md` | same instruction contract as Gemini, plus the `load-context` skill |
 | Oh My Pi (`omp`) | `~/.omp/agent/AGENTS.md` | same instruction contract as Gemini, plus the `load-context` skill |
 | llama-server UI | `~/.config/llama.cpp/choirboy-ui.json` | default `systemMessage` with the same contract; pass `--ui-config-file` |
+| OpenGhost | `~/OpenGhost/rules.json` | a `SessionStart` rule delivers the full lore in numbered parts (each OpenGhost action is cut at 10,000 characters); Stop restores artifact state; plus the `load-context` and `diagnose` skills |
 
 ## Install
 

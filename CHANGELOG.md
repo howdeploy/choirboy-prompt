@@ -24,6 +24,11 @@
   replacement directory is in place. A failed rename no longer removes the archive.
 - Pi, Oh My Pi (`omp`), and llama-server UI are installer targets. Each gets
   the same instruction contract as Gemini plus the `load-context` skill.
+- OpenGhost is an installer target. Its `SessionStart` rule delivers the full
+  lore in numbered parts, because OpenGhost cuts each rule action at 10,000
+  characters while joining the texts of every action of one rule; Stop restores
+  the artifact state. The target also links the `load-context` and `diagnose`
+  skills into `~/.agents/skills`.
 
 ## 1.5.3 — 2026-09-15
 
