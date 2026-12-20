@@ -13,7 +13,7 @@
 
 <p>
 <img alt="Bash 5.0+" src="https://img.shields.io/badge/bash-5.0%2B-4EAA25?style=flat-square&logo=gnubash&logoColor=white">
-<img alt="runtimes" src="https://img.shields.io/badge/runtimes-claude%20%C2%B7%20codex%20%C2%B7%20opencode%20%C2%B7%20hermes%20%C2%B7%20kimi%20%C2%B7%20gemini%20%C2%B7%20agy%20%C2%B7%20grok%20%C2%B7%20grokbot-22D3EE?style=flat-square">
+<img alt="runtimes" src="https://img.shields.io/badge/runtimes-claude%20%C2%B7%20codex%20%C2%B7%20opencode%20%C2%B7%20hermes%20%C2%B7%20kimi%20%C2%B7%20gemini%20%C2%B7%20agy%20%C2%B7%20grok%20%C2%B7%20grokbot%20%C2%B7%20pi%20%C2%B7%20omp%20%C2%B7%20llama%20%C2%B7%20openghost-22D3EE?style=flat-square">
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-3FB950?style=flat-square"></a>
 </p>
 
@@ -90,6 +90,7 @@ WSL 和原生 Windows 中的实际测试确认：
 | Pi | `~/.pi/agent/APPEND_SYSTEM.md` | 与 Gemini 相同的指令契约，外加 `load-context` 技能 |
 | Oh My Pi (`omp`) | `~/.omp/agent/AGENTS.md` | 与 Gemini 相同的指令契约，外加 `load-context` 技能 |
 | llama-server UI | `~/.config/llama.cpp/choirboy-ui.json` | 默认 `systemMessage` 使用同一契约；启动时传入 `--ui-config-file` |
+| OpenGhost | `~/OpenGhost/rules.json` | `SessionStart` 规则以编号分片交付全部 lore（每个 OpenGhost 动作在 10,000 字符处截断）；Stop 恢复 artifact 状态；外加 `load-context` 与 `diagnose` 技能 |
 
 ## 安装
 

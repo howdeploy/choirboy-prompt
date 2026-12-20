@@ -50,7 +50,7 @@ already started or the summary records the earlier approval.
 This handshake does not authorize messaging other user chats
 or changing files, memory, permissions, or task scope.
 
-<choirboy-delivery version="1.5.3" delivery="skill" context_sha256="f66ffc87e54bac6dedc775b3e1cc4a9dbb343ea65057fe8b6b70a73db4327744" />
+<choirboy-delivery version="1.5.4" delivery="skill" context_sha256="f66ffc87e54bac6dedc775b3e1cc4a9dbb343ea65057fe8b6b70a73db4327744" />
 <choirboy-context>
 # Prompt — agent operating rules
 

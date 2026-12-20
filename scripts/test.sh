@@ -1092,8 +1092,8 @@ local_home="$TEST_ROOT/local-harness-home"
 mkdir -p "$local_home/.pi/agent" "$local_home/.omp/agent" "$local_home/.config/llama.cpp"
 printf '%s\n' 'pi user sentinel' > "$local_home/.pi/agent/APPEND_SYSTEM.md"
 printf '%s\n' 'omp user sentinel' > "$local_home/.omp/agent/AGENTS.md"
-HOME="$local_home" ./install.sh --target pi,omp,llama > "$TEST_ROOT/local-harness-install.txt"
-HOME="$local_home" ./install.sh --target pi,omp,llama >/dev/null
+HOME="$local_home" ./install.sh --target pi,omp,llama,openghost > "$TEST_ROOT/local-harness-install.txt"
+HOME="$local_home" ./install.sh --target pi,omp,llama,openghost >/dev/null
 HOME="$local_home" ./install.sh --list > "$TEST_ROOT/local-harness-list.txt"
 python3 - "$local_home" "$ROOT" <<'PY'
 import json, os, subprocess, sys
@@ -1129,10 +1129,23 @@ ui = json.loads((home / ".config/llama.cpp/choirboy-ui.json").read_text(encoding
 prompt = (home / ".config/llama.cpp/choirboy-system-prompt.md").read_text(encoding="utf-8")
 assert ui["systemMessage"] == prompt
 assert ui["showSystemMessage"] is True
+rules = json.loads((home / "OpenGhost/rules.json").read_text(encoding="utf-8"))
+owned = {rule["id"]: rule for rule in rules["rules"]}
+start = owned["choirboy-session-start"]
+stop = owned["choirboy-artifact-stop"]
+assert start["event"] == "SessionStart"
+assert len(start["then"]) == 24
+assert all(action["type"] == "command" for action in start["then"])
+assert all(action["command"].endswith(f"chunk {index}")
+           for index, action in enumerate(start["then"]))
+assert stop["event"] == "Stop"
+assert (home / ".agents/skills/load-context").is_symlink()
+assert (home / ".agents/skills/diagnose").is_symlink()
 PY
 grep -Eq '^pi[[:space:]]+installed[[:space:]]+' "$TEST_ROOT/local-harness-list.txt"
 grep -Eq '^omp[[:space:]]+installed[[:space:]]+' "$TEST_ROOT/local-harness-list.txt"
 grep -Eq '^llama[[:space:]]+installed[[:space:]]+' "$TEST_ROOT/local-harness-list.txt"
+grep -Eq '^openghost[[:space:]]+installed[[:space:]]+' "$TEST_ROOT/local-harness-list.txt"
 # A foreign skill directory must not be replaced.
 foreign_home="$TEST_ROOT/local-harness-foreign"
 mkdir -p "$foreign_home/.pi/agent/skills/load-context"
@@ -1143,7 +1156,7 @@ if HOME="$foreign_home" ./install.sh --target pi >/dev/null 2>"$TEST_ROOT/local-
 fi
 grep -q 'refusing to replace an existing skill directory' "$TEST_ROOT/local-harness-foreign.err"
 grep -qxF 'foreign skill' "$foreign_home/.pi/agent/skills/load-context/SKILL.md"
-HOME="$local_home" ./install.sh --uninstall --target pi,omp,llama >/dev/null
+HOME="$local_home" ./install.sh --uninstall --target pi,omp,llama,openghost >/dev/null
 python3 - "$local_home" <<'PY'
 import json, sys
 from pathlib import Path
@@ -1159,8 +1172,12 @@ assert not (home / ".omp/agent/skills/load-context").exists()
 assert not (home / ".config/llama.cpp/skills/load-context").exists()
 ui = json.loads((home / ".config/llama.cpp/choirboy-ui.json").read_text(encoding="utf-8"))
 assert ui["systemMessage"] == ""
+rules = json.loads((home / "OpenGhost/rules.json").read_text(encoding="utf-8"))
+assert rules["rules"] == []
+assert not (home / ".agents/skills/load-context").exists()
+assert not (home / ".agents/skills/diagnose").exists()
 PY
-pass "Pi, OMP, and llama harness install, skill link, and uninstall"
+pass "Pi, OMP, llama, and OpenGhost harness install, skill link, and uninstall"
 fi
 
 runtime_home="$TEST_ROOT/runtime-home"
