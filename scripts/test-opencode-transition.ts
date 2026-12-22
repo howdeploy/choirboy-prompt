@@ -9,12 +9,20 @@ if (!pluginPath || !artifactRoot) {
 }
 
 const module = await import(pathToFileURL(pluginPath).href)
-const pluginFactory = module.default
-if (typeof pluginFactory !== "function") {
-  throw new Error("generated OpenCode adapter has no default plugin factory")
+const pluginDefault = module.default
+let hooks: Record<string, any>
+if (typeof pluginDefault === "function") {
+  // OpenCode 1.x callable shape: default export is the plugin factory.
+  hooks = await pluginDefault({} as any)
+} else if (pluginDefault && typeof pluginDefault.server === "function") {
+  // OpenCode 2.x object shape: { id, setup, server }. The v1 dual-shape
+  // `server()` entry returns the hooks object.
+  hooks = await pluginDefault.server()
+} else {
+  throw new Error(
+    "generated OpenCode adapter has no default plugin factory or server()",
+  )
 }
-
-const hooks = await pluginFactory({} as any)
 const onSystem = hooks["experimental.chat.system.transform"]
 if (typeof onSystem !== "function") {
   throw new Error("generated OpenCode adapter has no model-bound system hook")
