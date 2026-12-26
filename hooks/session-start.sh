@@ -12,6 +12,8 @@
 #                     skill carries the canon when the task needs it.
 #                     {"hookSpecificOutput": {"hookEventName": "SessionStart",
 #                      "additionalContext": ...}}
+#   --format codex-full  Codex SessionStart JSON with the validated load-context
+#                        skill (128 KiB maximum), without project artifacts.
 #   --format plain    Raw context text on stdout (runtimes that append hook
 #                     stdout to the session context, e.g. Kimi Code).
 #   --format agy      Antigravity SessionStart injectSteps/systemMessage JSON.
@@ -26,11 +28,15 @@ FORMAT="claude"
 while [ $# -gt 0 ]; do
   case "$1" in
     --format) FORMAT="${2:?--format requires a value}"; shift ;;
-    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "session-start.sh: unknown argument: $1" >&2; exit 1 ;;
   esac
   shift
 done
+
+if [ "$FORMAT" = codex-full ]; then
+  exec python3 "$PLUGIN_ROOT/scripts/build-context.py" --codex-full
+fi
 
 VERSION="$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' \
   "$PLUGIN_ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -n1)"

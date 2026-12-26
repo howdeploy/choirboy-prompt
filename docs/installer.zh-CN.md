@@ -206,9 +206,20 @@ def is_ours(entry):
 
 - 安装：删除因目录移动而过期的脚本注册，并在缺失时添加精确的处理器。Claude 使用 `command: bash`、一个
   `args` 路径和 `timeout: 15`；Codex 保留带引号的命令，并设置
-  `additionalContextLimit: 4000`，以免简短的 SessionStart 状态被转存到外部。固定记忆不通过此钩子发送。
+  `additionalContextLimit: 4000`，以免简短的 SessionStart 状态被转存到外部。默认情况下，此钩子不发送固定记忆。
 - 卸载：删除所有 `is_ours()` 条目。
 - 无效 JSON 不会被替换；实际变化会先备份，再原子写入。
+
+**Linux 和 macOS 上的 Codex 可选完整上下文模式。** 安装后，在
+`~/.codex/hooks.json` 中现有的 Choirboy SessionStart 命令末尾添加
+` --format codex-full`。将此处理器的 `additionalContextLimit` 设为 `0`，
+以免 Codex 用预览替换较长的内容。在 Codex 中检查并确认修改后的命令。
+重新安装后请再次检查设置。
+
+此模式将经过验证的 `skills/load-context/SKILL.md` 原文放入首次请求，
+不包含项目档案，会增加输入令牌用量。若快照缺失、过期、UTF-8 无效或超过
+128 KiB，Python 3 将报错退出，不输出部分内容。编辑源文件后请运行
+`python3 scripts/build-context.py`。要恢复简短状态，请移除该选项并将限制改回 `4000`。
 
 ### 5.2. `hermes_allowlist` — 细节
 

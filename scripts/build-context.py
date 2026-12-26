@@ -100,8 +100,9 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="fail if the generated skill is stale")
     mode.add_argument("--check-snapshot", action="store_true", help="return the validated skill as Base64")
+    mode.add_argument("--codex-full", action="store_true", help="emit the validated skill as Codex SessionStart JSON")
     args = parser.parse_args()
-    if args.check_snapshot:
+    if args.check_snapshot or args.codex_full:
         try:
             with OUTPUT.open("rb") as skill:
                 maximum_bytes = 128 * 1024
@@ -109,7 +110,8 @@ def main() -> int:
             if len(snapshot) > maximum_bytes:
                 print("Choirboy full context exceeds 128 KiB", file=sys.stderr)
                 return 1
-            text = snapshot.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            content = snapshot.decode("utf-8")
+            text = content.replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeError) as error:
             print(f"cannot read context skill: {error}", file=sys.stderr)
             return 1
@@ -117,7 +119,13 @@ def main() -> int:
         if text != render():
             print(f"stale generated file: {OUTPUT.relative_to(ROOT)}", file=sys.stderr)
             return 1
-        print(base64.b64encode(snapshot).decode("ascii"))
+        if args.codex_full:
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": content,
+            }}))
+        else:
+            print(base64.b64encode(snapshot).decode("ascii"))
         return 0
 
     expected = render()
