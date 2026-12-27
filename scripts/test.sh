@@ -35,6 +35,42 @@ install_test_command() {
 python3 scripts/build-context.py --check >/dev/null
 pass "generated context skill"
 
+python3 - "$TEST_ROOT" "$BASH" <<'PYTEST'
+import base64
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+root = Path(sys.argv[1]) / "codex full"
+for name in ("hooks/session-start.sh", "scripts/build-context.py", ".claude-plugin/plugin.json",
+             "prompt.md", "security-posture.md", "lore.md", "user.md", "context/research-index.md",
+             "skills/load-context/SKILL.md"):
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(name, root / name)
+
+skill = root / "skills/load-context/SKILL.md"
+command = [sys.argv[2], "hooks/session-start.sh", "--format", "codex-full"]
+original = skill.read_bytes().replace(b"\r\n", b"\n")
+for data in (original, original.replace(b"\n", b"\r\n")):
+    skill.write_bytes(data)
+    output = json.loads(subprocess.check_output(command, cwd=root))
+    assert output == {"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": data.decode("utf-8")}}
+    encoded = subprocess.check_output([sys.executable, str(root / "scripts/build-context.py"), "--check-snapshot"])
+    assert base64.b64decode(encoded) == data
+
+for data in (b"stale", original + b"\xff", b"x" * (128 * 1024 + 1), None):
+    if data is None:
+        skill.unlink()
+    else:
+        skill.write_bytes(data)
+    result = subprocess.run(command, cwd=root, capture_output=True)
+    assert result.returncode != 0 and result.stderr and not result.stdout, result
+PYTEST
+pass "Codex full context preserves the validated snapshot and fails without partial output"
+
 python3 scripts/test-agy.py
 pass "AGY hook registration and delivery"
 

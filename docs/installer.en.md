@@ -226,10 +226,23 @@ def is_ours(entry):
   exact handler if absent. Claude receives `command: bash`, one `args` path, and
   `timeout: 15`; Codex keeps its quoted command and sets
   `additionalContextLimit: 4000` so the short SessionStart status is not spilled.
-  The fixed lore is not sent through this hook.
+  The default hook sends no fixed lore.
 - uninstall: removes all `is_ours()` entries.
 - Invalid JSON is never replaced; real changes are backed up and written
   atomically.
+
+**Optional full context for Codex on Linux and macOS.** After installing,
+append ` --format codex-full` to the existing Choirboy SessionStart command
+in `~/.codex/hooks.json`. Set that handler's `additionalContextLimit` to `0`
+to prevent Codex from replacing a large payload with a preview. Review the
+changed command in Codex and recheck the setting after reinstalling.
+
+This mode sends the exact validated `skills/load-context/SKILL.md` in the
+first request, without project dossiers. It uses more input tokens. Python 3
+rejects missing, stale, invalid UTF-8 or oversized snapshots (over 128 KiB)
+without sending partial context. Run `python3 scripts/build-context.py` after
+editing the sources. To restore the short status, remove the flag and reset
+the limit to `4000`.
 
 ### 5.2. `hermes_allowlist` — details
 
