@@ -98,11 +98,8 @@ no_python = root / "no-python"
 no_python.mkdir()
 dirname = shutil.which("dirname")
 assert dirname
-(no_python / "dirname").write_text(
-    f"#!/bin/sh\nexec {shlex.quote(Path(dirname).as_posix())} \"$@\"\n",
-    encoding="utf-8",
-    newline="\n",
-)
+with (no_python / "dirname").open("w", encoding="utf-8", newline="\n") as stream:
+    stream.write(f"#!/bin/sh\nexec {shlex.quote(Path(dirname).as_posix())} \"$@\"\n")
 (no_python / "dirname").chmod(0o755)
 missing_python = {**os.environ, "PATH": str(no_python)}
 result = subprocess.run(command, cwd=root, env=missing_python, capture_output=True)
