@@ -116,6 +116,9 @@ def main() -> int:
             print(f"cannot read context skill: {error}", file=sys.stderr)
             return 1
 
+        if not content.rstrip().endswith("</choirboy-context>"):
+            print("Codex full context closing marker is missing", file=sys.stderr)
+            return 1
         if text != render():
             print(f"stale generated file: {OUTPUT.relative_to(ROOT)}", file=sys.stderr)
             return 1
@@ -123,7 +126,7 @@ def main() -> int:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": content,
-            }}))
+            }}, ensure_ascii=True))
         else:
             print(base64.b64encode(snapshot).decode("ascii"))
         return 0

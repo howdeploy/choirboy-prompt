@@ -38,7 +38,9 @@ pass "generated context skill"
 python3 - "$TEST_ROOT" "$BASH" <<'PYTEST'
 import base64
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,19 +57,59 @@ command = [sys.argv[2], "hooks/session-start.sh", "--format", "codex-full"]
 original = skill.read_bytes().replace(b"\r\n", b"\n")
 for data in (original, original.replace(b"\n", b"\r\n")):
     skill.write_bytes(data)
-    output = json.loads(subprocess.check_output(command, cwd=root))
-    assert output == {"hookSpecificOutput": {
+    expected = {"hookSpecificOutput": {
         "hookEventName": "SessionStart", "additionalContext": data.decode("utf-8")}}
+    for encoding in (None, "ascii", "cp1252"):
+        environment = None if encoding is None else {**os.environ, "PYTHONIOENCODING": encoding}
+        output = json.loads(subprocess.check_output(command, cwd=root, env=environment))
+        assert output == expected
     encoded = subprocess.check_output([sys.executable, str(root / "scripts/build-context.py"), "--check-snapshot"])
     assert base64.b64decode(encoded) == data
 
-for data in (b"stale", original + b"\xff", b"x" * (128 * 1024 + 1), None):
-    if data is None:
-        skill.unlink()
-    else:
-        skill.write_bytes(data)
+negative_cases = (
+    (b"stale\n</choirboy-context>\n", b"stale generated file"),
+    (original + b"\xff", b"cannot read context skill"),
+    (b"x" * (128 * 1024 + 1), b"exceeds 128 KiB"),
+)
+for data, expected_error in negative_cases:
+    skill.write_bytes(data)
     result = subprocess.run(command, cwd=root, capture_output=True)
-    assert result.returncode != 0 and result.stderr and not result.stdout, result
+    assert result.returncode != 0 and expected_error in result.stderr and not result.stdout, result
+
+skill.unlink()
+result = subprocess.run(command, cwd=root, capture_output=True)
+assert result.returncode != 0 and b"cannot read context skill" in result.stderr and not result.stdout, result
+
+skill.write_bytes(original.replace(b"</choirboy-context>", b"", 1))
+result = subprocess.run(command, cwd=root, capture_output=True)
+assert result.returncode != 0 and b"closing marker" in result.stderr and not result.stdout, result
+
+help_output = subprocess.check_output(
+    [sys.argv[2], "hooks/session-start.sh", "--help"],
+    cwd=root,
+    text=True,
+    encoding="utf-8",
+)
+for format_name in ("claude", "codex-full", "plain", "agy", "hermes"):
+    assert f"--format {format_name}" in help_output
+assert "set -euo pipefail" not in help_output
+
+no_python = root / "no-python"
+no_python.mkdir()
+dirname = shutil.which("dirname")
+assert dirname
+with (no_python / "dirname").open("w", encoding="utf-8", newline="\n") as stream:
+    stream.write(f"#!/bin/sh\nexec {shlex.quote(Path(dirname).as_posix())} \"$@\"\n")
+(no_python / "dirname").chmod(0o755)
+missing_python = {**os.environ, "PATH": str(no_python)}
+result = subprocess.run(command, cwd=root, env=missing_python, capture_output=True)
+assert result.returncode != 0 and b"requires python3" in result.stderr and b"dirname" not in result.stderr and not result.stdout, result
+
+missing_builder = root.parent / "codex full missing builder"
+shutil.copytree(root, missing_builder)
+(missing_builder / "scripts/build-context.py").unlink()
+result = subprocess.run(command, cwd=missing_builder, capture_output=True)
+assert result.returncode != 0 and b"requires python3" in result.stderr and not result.stdout
 PYTEST
 pass "Codex full context preserves the validated snapshot and fails without partial output"
 

@@ -28,14 +28,26 @@ FORMAT="claude"
 while [ $# -gt 0 ]; do
   case "$1" in
     --format) FORMAT="${2:?--format requires a value}"; shift ;;
-    -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)
+      awk '
+        NR == 1 { next }
+        !/^#/ { exit }
+        { sub(/\r$/, ""); sub(/^# ?/, ""); print }
+      ' "${BASH_SOURCE[0]}"
+      exit 0
+      ;;
     *) echo "session-start.sh: unknown argument: $1" >&2; exit 1 ;;
   esac
   shift
 done
 
 if [ "$FORMAT" = codex-full ]; then
-  exec python3 "$PLUGIN_ROOT/scripts/build-context.py" --codex-full
+  builder="$PLUGIN_ROOT/scripts/build-context.py"
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$builder" ]; then
+    echo "agent-plugin: Codex full context requires python3 and $builder" >&2
+    exit 1
+  fi
+  exec python3 "$builder" --codex-full
 fi
 
 VERSION="$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' \
