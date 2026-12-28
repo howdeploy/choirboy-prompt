@@ -634,52 +634,64 @@ template = r'''// >>> agent-plugin:vibe-lore >>>
 // Fail-open: a missing hook, timeout, or malformed payload never blocks chat.
 
 import { spawnSync } from "child_process"
-import type { Plugin } from "@opencode-ai/plugin"
 
 const HOOK_SCRIPT = __HOOK_SCRIPT__
 const DELIVERY_MARKER = "<choirboy-delivery "
 const SESSION_DELIVERY_MARKER = ' delivery="session-start"'
 
-export const AgentPlugin: Plugin = async () => {
-  return {
-    "experimental.chat.system.transform": async (input, output) => {
-      try {
-        const sessionID = typeof input.sessionID === "string" ? input.sessionID : ""
-        if (!sessionID) return
-        if (!Array.isArray(output.system)) return
-        if (
-          output.system.some(
-            (value) =>
-              typeof value === "string" &&
-              value.includes(DELIVERY_MARKER) &&
-              value.includes(SESSION_DELIVERY_MARKER) &&
-              value.includes("<choirboy-context>"),
-          )
-        ) return
+function transformSystem(input, output) {
+  try {
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID : ""
+    if (!sessionID) return
+    if (!Array.isArray(output.system)) return
+    if (
+      output.system.some(
+        (value) =>
+          typeof value === "string" &&
+          value.includes(DELIVERY_MARKER) &&
+          value.includes(SESSION_DELIVERY_MARKER) &&
+          value.includes("<choirboy-context>"),
+      )
+    ) return
 
-        // System context is rebuilt for every model request. Recompute the
-        // lifecycle payload here so pending -> ready and later lore/dossier
-        // changes are visible immediately, including after session compaction.
-        const result = spawnSync("bash", [HOOK_SCRIPT, "--format", "plain"], {
-          encoding: "utf8",
-          timeout: 15000,
-          maxBuffer: 2 * 1024 * 1024,
-        })
-        const delivered = (result.stdout ?? "").trim()
-        if (
-          result.status !== 0 ||
-          !delivered.includes(DELIVERY_MARKER) ||
-          !delivered.includes("<choirboy-context>")
-        ) return
-        output.system.push(delivered)
-      } catch {
-        // fail-open: lore delivery must never break the OpenCode session
-      }
-    },
+    // System context is rebuilt for every model request. Recompute the
+    // lifecycle payload here so pending -> ready and later lore/dossier
+    // changes are visible immediately, including after session compaction.
+    const result = spawnSync("bash", [HOOK_SCRIPT, "--format", "plain"], {
+      encoding: "utf8",
+      timeout: 15000,
+      maxBuffer: 2 * 1024 * 1024,
+    })
+    const delivered = (result.stdout ?? "").trim()
+    if (
+      result.status !== 0 ||
+      !delivered.includes(DELIVERY_MARKER) ||
+      !delivered.includes("<choirboy-context>")
+    ) return
+    output.system.push(delivered)
+  } catch {
+    // fail-open: lore delivery must never break the OpenCode session
   }
 }
 
-export default AgentPlugin
+// OpenCode 2.x requires the default export to be a plain object with `id` and
+// an `effect`/`setup` function (a bare callable fails schema validation).
+// The lore transform is delivered through the v1 dual-shape `server()` entry,
+// which OpenCode 2.x still supports; `setup()` is the 2.x entrypoint.
+const ChoirboyPlugin = {
+  id: "choirboy",
+  async setup(_ctx) {
+    // no-op: transform delivered via server() (v1 dual-shape)
+  },
+  async server() {
+    return {
+      "experimental.chat.system.transform": transformSystem,
+    }
+  },
+}
+
+export default ChoirboyPlugin
+export { ChoirboyPlugin }
 // <<< agent-plugin:vibe-lore <<<
 '''
 content = template.replace("__HOOK_SCRIPT__", json.dumps(hook_path, ensure_ascii=False))
